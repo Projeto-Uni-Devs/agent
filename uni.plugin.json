@@ -1,0 +1,9 @@
+{
+  "id": "uniagent",
+  "name": "UniAgent",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "Assistente conversacional do Uni com modelos, ferramentas e plugins autorizados",
+  "entry": "index.html",
+  "icon": "spark"
+}

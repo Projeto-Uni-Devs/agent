@@ -1,0 +1,1363 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><title>UniAgent</title><style>
+  /* The Board's material, local to the plugin: the iframe is its own document,
+     so the palette literals come from tokens/palette.css (dark, the default). */
+  :root {
+    color-scheme: dark;
+    --uni-panel: #1e2126;
+    --uni-panel-deep: #171a1e;
+    --uni-module: #2a2e34;
+    --uni-module-hi: #33383f;
+    --uni-ink: #e8e4dc;
+    --uni-dim: #948f86;
+    --uni-rule: #3a3f47;
+    --uni-lamp: #e89b2e;
+    --uni-radius: 6px;
+    --uni-font: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --uni-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { height: 100dvh; margin: 0; }
+  /* dvh, not %: the dynamic viewport follows the browser chrome's own
+     collapse/expand, so the bar's ground never depends on URL-bar state. */
+  body {
+    display: flex;
+    flex-direction: column;
+    background: var(--uni-panel);
+    color: var(--uni-ink);
+    font: 14px/1.55 var(--uni-font);
+    -webkit-font-smoothing: antialiased;
+    /* Android's WebView inflates text on its own (autosizing) — 14px became
+       15.68px in testing, and focus on sub-16px text zooms the whole page,
+       which is what broke the bar in portrait. text-size-adjust stops the
+       inflation; the system's accessibility scale still holds. */
+    -webkit-text-size-adjust: none;
+    text-size-adjust: none;
+  }
+  * { -webkit-tap-highlight-color: transparent; }
+  ::selection { background: rgba(148, 143, 134, 0.14); color: var(--uni-ink); }
+  :focus-visible { outline: 2px solid var(--uni-ink); outline-offset: 2px; border-radius: 3px; }
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+
+  /* ---------- Header strip ---------- */
+  .head {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    padding: 20px var(--gutter, 20px) 12px;
+    border-bottom: 1px solid rgba(58, 63, 71, 0.7);
+    flex: none;
+  }
+  .head h1 {
+    margin: 0;
+    font-size: 12.5px;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+  }
+  .head .state {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin-left: auto;
+    font-size: 11.5px;
+    letter-spacing: 0.03em;
+    color: var(--uni-dim);
+  }
+  .head .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    border: 1px solid var(--uni-rule);
+  }
+
+  /* ---------- Transcript ---------- */
+  .log {
+    flex: 1;
+    /* Inside a flex column, a scrollable child needs min-height: 0 to be
+       allowed to shrink — without it the transcript refused to yield and the
+       growing prompt bar was pushed off-screen in portrait. */
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--uni-rule) transparent;
+  }
+  .log::-webkit-scrollbar { width: 8px; }
+  .log::-webkit-scrollbar-thumb { background: var(--uni-rule); border-radius: 4px; }
+  .turns {
+    max-width: 72ch;
+    margin: 0 auto;
+    padding: 12px var(--gutter, 20px) 24px;
+  }
+  /* One grammar for every turn: a rule carries it, the label says who speaks.
+     The lamp is amber only on the agent — lit state, the Board's single accent. */
+  .turn { padding: 14px 0 4px; }
+  .turn + .turn { border-top: 1px solid rgba(58, 63, 71, 0.7); }
+  .turn .who {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+    font-size: 9.5px;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--uni-dim);
+  }
+  .turn[data-role="agent"] .who { color: var(--uni-lamp); }
+  .turn[data-role="agent"] .who .lamp {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--uni-lamp);
+  }
+  .turn[data-role="agent"] .who span:last-child { color: var(--uni-ink); }
+  .turn .text {
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .turn[data-role="agent"] .text { color: var(--uni-dim); }
+  .turn .files {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+  }
+  .turn .files code {
+    font-size: 12px;
+    color: var(--uni-ink);
+    background: var(--uni-module);
+    padding: 1px 6px;
+    border-radius: 3px;
+  }
+
+  /* Empty state: the state is the content. Centered in the free area. */
+  .empty {
+    height: 100%;
+    display: grid;
+    align-content: center;
+    justify-items: start;
+    max-width: 72ch;
+    margin: 0 auto;
+    padding: 0 var(--gutter, 20px);
+  }
+  .empty .tag {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 9.5px;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--uni-dim);
+  }
+  .empty .tag::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: rgba(58, 63, 71, 0.8);
+  }
+  .empty p {
+    margin: 10px 0 0;
+    color: var(--uni-dim);
+    font-size: 12.5px;
+    line-height: 1.7;
+    text-wrap: pretty;
+  }
+  .empty strong { color: var(--uni-ink); font-weight: 600; }
+
+  /* ---------- Prompt bar ---------- */
+  /* Adapted from React Bits' micro PromptBar to the Board: same anatomy — pill
+     input, side cluster, menus with a keyboard cursor, chips for attachments —
+     zero dependencies, tokens only. */
+  /* The bar holds its ground when the keyboard opens (adjustResize): the log
+     yields, the shell never leaves the viewport. */
+  .bar-zone {
+    flex: none;
+    padding: 10px var(--gutter, 20px) calc(14px + env(safe-area-inset-bottom, 0px));
+    background: linear-gradient(to top, var(--uni-panel) 72%, transparent);
+  }
+  .prompt {
+    position: relative;
+    max-width: 72ch;
+    margin: 0 auto;
+  }
+  .prompt .shell {
+    display: flex;
+    align-items: flex-end;
+    gap: 6px;
+    padding: 8px 8px 8px 14px;
+    background: var(--uni-module);
+    border: 1px solid var(--uni-rule);
+    border-radius: var(--uni-radius);
+    transition: border-color 140ms linear;
+  }
+  .prompt.is-focused .shell { border-color: var(--uni-module-hi); }
+  .prompt textarea {
+    flex: 1;
+    min-height: 24px;
+    max-height: 110px;
+    padding: 4px 0;
+    border: 0;
+    background: none;
+    color: var(--uni-ink);
+    font: inherit;
+    line-height: 1.55;
+    resize: none;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--uni-rule) transparent;
+    caret-color: var(--uni-ink);
+    /* Focus on sub-16px text makes the browser zoom the page — the bar half
+       left the screen in portrait. 16px is the floor the zoom respects. */
+    font-size: 16px;
+  }
+  .prompt textarea::placeholder { color: var(--uni-dim); }
+  .prompt textarea:focus { outline: none; }
+  .prompt .cluster {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: none;
+    padding-bottom: 1px;
+  }
+  .prompt .key {
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border-radius: var(--uni-radius);
+    color: var(--uni-dim);
+  }
+  .prompt .key:hover { color: var(--uni-ink); }
+  .prompt .key:active { background: var(--uni-module-hi); }
+  .prompt .send {
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border-radius: var(--uni-radius);
+    color: var(--uni-rule);
+    /* No amber here: sending is not a lit state. Ink when there is something to send. */
+    transition: color 140ms linear, transform 110ms linear;
+  }
+  .prompt.is-armed .send { color: var(--uni-ink); }
+  .prompt .send:active { transform: scale(0.94); background: var(--uni-module-hi); }
+  /* Send glyph: two stacked strokes in one cell; the busy state swaps them,
+     same grammar as the dashboard's icon swap. */
+  .prompt .glyph { position: relative; width: 18px; height: 18px; }
+  .prompt .glyph svg {
+    position: absolute;
+    inset: 0;
+    transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .prompt .glyph .g-stop { opacity: 0; transform: scale(0.6); }
+  .prompt.is-busy .glyph .g-send { opacity: 0; transform: scale(0.6); }
+  .prompt.is-busy .glyph .g-stop { opacity: 1; transform: scale(1); }
+  .prompt .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 0 4px 8px;
+  }
+  .prompt .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--uni-ink);
+    background: var(--uni-module);
+    border: 1px solid var(--uni-rule);
+    padding: 2px 4px 2px 8px;
+    border-radius: 3px;
+  }
+  .prompt .chip button {
+    display: grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    color: var(--uni-dim);
+  }
+  .prompt .chip button:hover { color: var(--uni-ink); }
+
+  /* ---------- Menus ---------- */
+  .menu {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: calc(100% + 6px);
+    background: var(--uni-module);
+    border: 1px solid var(--uni-rule);
+    border-radius: var(--uni-radius);
+    padding: 4px;
+    box-shadow: 0 12px 28px -18px rgba(0, 0, 0, 0.9);
+    z-index: 5;
+  }
+  .menu .label {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 6px 10px 8px;
+    font-size: 9.5px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--uni-dim);
+  }
+  .menu .label b { color: var(--uni-ink); font-weight: 600; text-transform: none; letter-spacing: 0.02em; }
+  .menu .row {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 7px 10px;
+    border-radius: var(--uni-radius);
+    text-align: left;
+  }
+  .menu .row[aria-disabled="true"] { cursor: default; }
+  .menu .row .name { font-size: 13px; color: var(--uni-ink); }
+  .menu .row .desc {
+    font-size: 12px;
+    color: var(--uni-dim);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .menu .row .soon {
+    font-size: 9.5px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--uni-dim);
+  }
+  .menu .row[aria-selected="true"] { background: var(--uni-module-hi); }
+  .menu .row[aria-disabled="true"] { opacity: 0.5; }
+  .menu .none {
+    padding: 10px;
+    font-size: 12.5px;
+    color: var(--uni-dim);
+  }
+  .menu[hidden] { display: none; }
+  .menu[hidden] + * { display: revert; }
+
+  /* ---------- Icons: drawn, one stroke, currentColor ---------- */
+  svg.icon {
+    display: block;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; }
+    .turn { animation: none !important; }
+    .t-stream-w { transition: none !important; filter: none !important; opacity: 1 !important; }
+    .t-think-text { transition: none !important; transform: none !important; filter: none !important; }
+    .menu { transition: none !important; }
+  }
+
+  /* ---------- transitions.dev ----------
+   * Motion tokens of the library, retuned to the Board. The plugin is a single
+   * self-contained file, so the tokens it reads live here — same semantic
+   * names, values matched to what the dashboard's motion.css uses. */
+
+  :root {
+    /* Panel reveal (P07) — turn entrance. */
+    --panel-open-dur: 400ms;
+    --panel-translate-y: 14px;
+    --panel-blur: 2px;
+    --panel-ease: cubic-bezier(0.22, 1, 0.36, 1);
+    /* Streaming text (P30) — the agent's words condensing into place. */
+    --stream-gap: 24ms;
+    --stream-fade: 320ms;
+    --stream-blur: 1px;
+    --stream-ease: cubic-bezier(0.22, 1, 0.36, 1);
+    /* Thinking states (P28) — the busy narration. */
+    --think-swap: 150ms;
+    --think-gap: 50ms;
+    --think-distance: 8px;
+    --think-blur: 2px;
+    --think-shimmer: 1800ms;
+    --think-base: var(--uni-dim);
+    --think-highlight: var(--uni-ink);
+    --think-ease: ease-in-out;
+    /* Menu dropdown (P02) — prompt menus, origin at the bar. */
+    --dropdown-open-dur: 250ms;
+    --dropdown-close-dur: 150ms;
+    --dropdown-pre-scale: 0.97;
+    --dropdown-closing-scale: 0.99;
+    --dropdown-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  /* P07 Panel reveal: every turn enters with a short travel, opacity and a
+     2px cross-blur. The base state is visible — animation only decorates the
+     entrance, so a turn is legible even if the animation never runs. */
+  .turn {
+    opacity: 1;
+    animation: uni-panel-in var(--panel-open-dur) var(--panel-ease);
+  }
+  @keyframes uni-panel-in {
+    from {
+      opacity: 0;
+      transform: translateY(var(--panel-translate-y));
+      filter: blur(var(--panel-blur));
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+      filter: blur(0);
+    }
+  }
+
+  /* P30 Streaming text: the agent's words resolve in order through opacity
+     plus a small blur — condensing into place, not typing. JS wraps each word
+     once; the wipe/replay is driven from the turn's append. */
+  .t-stream-w {
+    display: inline;
+    opacity: 1;
+    transition:
+      opacity var(--stream-fade) var(--stream-ease),
+      filter var(--stream-fade) var(--stream-ease);
+  }
+  .t-stream-w:not(.is-in) {
+    opacity: 0;
+    filter: blur(var(--stream-blur));
+  }
+
+  /* P28 Thinking states: the busy line shimmers and swaps between narrations
+     ("reaching for a model…", "keeping your turn…"). The masked highlight
+     sweeps the glyphs only (background-clip: text). */
+  .t-think { position: relative; display: inline-block; }
+  .t-think-sizer { display: block; visibility: hidden; white-space: nowrap; }
+  .t-think-text {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    display: block;
+    color: var(--think-base);
+    white-space: nowrap;
+    transform: translateY(0);
+    filter: blur(0);
+    opacity: 1;
+    transition:
+      transform var(--think-swap) var(--think-ease),
+      filter var(--think-swap) var(--think-ease),
+      opacity var(--think-swap) var(--think-ease);
+  }
+  .t-think-text::before {
+    content: attr(data-text);
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background-image: linear-gradient(90deg,
+      transparent 0%, transparent 40%,
+      var(--think-highlight) 50%,
+      transparent 60%, transparent 100%);
+    background-size: 400% 100%;
+    background-repeat: no-repeat;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+    animation: t-think-shimmer var(--think-shimmer) linear infinite;
+  }
+  @keyframes t-think-shimmer {
+    0%   { background-position: 100% 0; }
+    100% { background-position: 0% 0; }
+  }
+  .t-think-text.is-exit {
+    transform: translateY(calc(var(--think-distance) * -1));
+    filter: blur(var(--think-blur));
+    opacity: 0;
+  }
+  .t-think-text.is-enter-start {
+    transition: none;
+    transform: translateY(var(--think-distance));
+    filter: blur(var(--think-blur));
+    opacity: 0;
+  }
+
+  /* P02 Menu dropdown: the prompt menus grow from the bar (origin bottom). */
+  .menu {
+    transform-origin: bottom left;
+    transform: scale(var(--dropdown-pre-scale));
+    opacity: 0;
+    pointer-events: none;
+    transition:
+      transform var(--dropdown-open-dur) var(--dropdown-ease),
+      opacity var(--dropdown-open-dur) var(--dropdown-ease);
+    will-change: transform, opacity;
+  }
+  .menu.is-open {
+    transform: scale(1);
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .menu.is-closing {
+    transform: scale(var(--dropdown-closing-scale));
+    opacity: 0;
+    pointer-events: none;
+    transition:
+      transform var(--dropdown-close-dur) var(--dropdown-ease),
+      opacity var(--dropdown-close-dur) var(--dropdown-ease);
+  }
+
+
+  .head { align-items:center; }
+  .head .state { margin-left:auto; min-width:0; }
+  .head .state #state-text { max-width:min(30vw,240px); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .head .settings-trigger, .model-pill {
+    display:inline-flex; align-items:center; justify-content:center; gap:7px;
+    min-height:32px; padding:0 10px; border:1px solid var(--uni-rule);
+    border-radius:var(--uni-radius); color:var(--uni-dim); font:inherit;
+    font-size:11px; transition:background 160ms ease,border-color 160ms ease,color 160ms ease;
+  }
+  .head .settings-trigger:hover, .model-pill:hover { color:var(--uni-ink); background:var(--uni-module); border-color:var(--uni-module-hi); }
+  .model-pill { max-width:160px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .model-pill span { overflow:hidden; text-overflow:ellipsis; }
+  .prompt .cluster { gap:5px; }
+  .settings-scrim { position:fixed; inset:0; z-index:8; background:rgba(0,0,0,.48); opacity:0; pointer-events:none; transition:opacity 220ms ease; }
+  .settings-scrim.is-open { opacity:1; pointer-events:auto; }
+  .settings-drawer {
+    position:fixed; z-index:9; inset:0 0 0 auto; width:min(420px,94vw); height:100dvh;
+    display:flex; flex-direction:column; overflow:auto; padding:0 20px calc(22px + env(safe-area-inset-bottom,0px));
+    background:var(--uni-panel-deep); border-left:1px solid var(--uni-rule);
+    transform:translateX(102%); transition:transform 280ms cubic-bezier(.22,1,.36,1);
+    box-shadow:-18px 0 40px rgba(0,0,0,.24);
+  }
+  .settings-drawer.is-open { transform:translateX(0); }
+  .settings-head { position:sticky; top:0; z-index:1; display:flex; align-items:center; gap:12px;
+    margin:0 -20px 12px; padding:18px 20px 14px; background:var(--uni-panel-deep);
+    border-bottom:1px solid var(--uni-rule); }
+  .settings-head h2 { margin:0; font-size:12px; font-weight:700; letter-spacing:.12em; text-transform:uppercase; }
+  .settings-head button { margin-left:auto; padding:7px 10px; border:1px solid var(--uni-rule); border-radius:var(--uni-radius); color:var(--uni-dim); font-size:11px; }
+  .settings-section { padding:16px 0; border-bottom:1px solid var(--uni-rule); }
+  .settings-section h3 { margin:0 0 12px; color:var(--uni-dim); font-size:10px; font-weight:600; letter-spacing:.14em; text-transform:uppercase; }
+  .settings-field { display:grid; gap:6px; margin:0 0 12px; }
+  .settings-field label { color:var(--uni-dim); font-size:11px; }
+  .settings-field input, .settings-field select { width:100%; min-height:40px; padding:9px 10px; color:var(--uni-ink); background:var(--uni-module); border:1px solid var(--uni-rule); border-radius:var(--uni-radius); font:inherit; font-size:16px; outline:none; }
+  .settings-field input:focus, .settings-field select:focus { border-color:var(--uni-module-hi); }
+  .settings-field select:disabled { opacity:.65; }
+  .settings-action { min-height:38px; padding:0 12px; border:1px solid var(--uni-rule); border-radius:var(--uni-radius); color:var(--uni-ink); font-size:11px; }
+  .settings-action:hover { background:var(--uni-module); }
+  .settings-save { width:100%; min-height:42px; margin-top:14px; border:1px solid var(--uni-module-hi); border-radius:var(--uni-radius); background:var(--uni-module); color:var(--uni-ink); font-size:11px; font-weight:700; letter-spacing:.06em; }
+  .settings-save:hover { background:var(--uni-module-hi); }
+  .settings-note { min-height:18px; margin:10px 0 0; color:var(--uni-dim); font-size:11px; line-height:1.55; }
+  .settings-note.is-error { color:#e5a29a; }
+  .settings-toggle { display:flex; align-items:flex-start; gap:9px; margin:10px 0; font-size:12px; }
+  .settings-toggle input, .settings-plugin input { accent-color:var(--uni-lamp); margin-top:3px; }
+  .settings-plugin { display:flex; align-items:flex-start; gap:9px; padding:9px 0; border-top:1px solid rgba(58,63,71,.55); font-size:12px; }
+  .settings-plugin small { display:block; margin-top:2px; color:var(--uni-dim); font-size:10px; }
+  .settings-plugin input:disabled { opacity:.45; }
+  .settings-drawer button:focus-visible, .settings-drawer input:focus-visible { outline:2px solid var(--uni-ink); outline-offset:3px; }
+  @media(max-width:520px) {
+    .head { padding:14px 12px 10px; gap:8px; }
+    .head .state { font-size:10px; }
+    .head .settings-trigger { width:34px; padding:0; font-size:0; }
+    .model-pill { max-width:116px; font-size:10px; }
+    .settings-drawer { width:100vw; border-left:0; }
+  }
+  @media(prefers-reduced-motion:reduce) {
+    .settings-drawer,.settings-scrim,.settings-trigger,.model-pill { transition:none!important; }
+  }
+
+  /* ---------- Compact chat layout ---------- */
+  [hidden] { display:none !important; }
+  body { font-size:14px; }
+  .head {
+    position:relative; z-index:6; min-height:52px; align-items:center;
+    gap:10px; padding:7px 14px; border-bottom:1px solid var(--uni-rule);
+    background:var(--uni-panel);
+  }
+  .head .state { min-width:0; gap:6px; margin-left:auto; font-size:10px; }
+  .head .state #state-text { max-width:100px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .head .dot { flex:none; width:7px; height:7px; background:var(--uni-lamp); border:0; }
+  .model-pill {
+    justify-content:flex-start; min-width:0; max-width:min(66vw,360px);
+    min-height:36px; gap:8px; padding:0 10px;
+    color:var(--uni-ink); background:var(--uni-module);
+    border:1px solid var(--uni-rule); border-radius:7px;
+    font:600 12px/1.2 var(--uni-font); letter-spacing:0;
+  }
+  .model-pill .model-current { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .model-pill svg { flex:none; color:var(--uni-dim); }
+  .model-pill[aria-expanded="true"] { border-color:var(--uni-module-hi); background:var(--uni-module-hi); }
+  .head .settings-trigger {
+    display:grid; place-items:center; flex:none; width:38px; height:38px;
+    padding:0; border:1px solid var(--uni-rule); border-radius:7px;
+    color:var(--uni-dim); background:transparent;
+  }
+  .head .settings-trigger:hover { color:var(--uni-ink); background:var(--uni-module); }
+  .model-popover {
+    position:fixed; z-index:20; top:58px; left:12px;
+    display:flex; flex-direction:column; width:min(380px,calc(100vw - 24px));
+    max-height:min(62dvh,460px); overflow:hidden;
+    background:var(--uni-panel-deep); border:1px solid var(--uni-rule);
+    border-radius:9px; box-shadow:0 16px 38px rgba(0,0,0,.42);
+  }
+  .model-popover[hidden] { display:none !important; }
+  .model-search {
+    display:flex; align-items:center; gap:9px; flex:none;
+    min-height:48px; padding:0 13px; color:var(--uni-dim);
+    border-bottom:1px solid var(--uni-rule);
+  }
+  .model-search input {
+    width:100%; min-width:0; border:0; outline:0; background:transparent;
+    color:var(--uni-ink); font:16px/1.4 var(--uni-font);
+  }
+  .model-search input::placeholder { color:var(--uni-dim); }
+  .model-options { min-height:52px; overflow:auto; overscroll-behavior:contain; padding:5px; }
+  .model-option {
+    display:flex; align-items:center; gap:10px; width:100%; min-height:44px;
+    padding:9px 10px; border-radius:6px; text-align:left; color:var(--uni-ink);
+    font:13px/1.35 var(--uni-font);
+  }
+  .model-option:hover, .model-option:focus-visible { background:var(--uni-module); }
+  .model-option[aria-selected="true"] { background:var(--uni-module-hi); }
+  .model-option .model-mark { flex:none; width:7px; height:7px; border:1px solid var(--uni-dim); border-radius:50%; }
+  .model-option[aria-selected="true"] .model-mark { background:var(--uni-lamp); border-color:var(--uni-lamp); }
+  .model-option .model-name { min-width:0; flex:1; overflow-wrap:anywhere; }
+  .model-option .model-check { flex:none; color:var(--uni-lamp); font-size:12px; }
+  .model-empty { margin:0; padding:14px 12px; color:var(--uni-dim); font-size:12px; line-height:1.5; }
+  .model-foot { flex:none; margin:0; padding:9px 13px; border-top:1px solid var(--uni-rule); color:var(--uni-dim); font-size:10px; }
+  .log { min-height:0; }
+  .turns { max-width:78ch; padding:10px 16px 22px; }
+  .turn { padding:12px 0 8px; }
+  .turn .who { margin-bottom:5px; font:10px/1.4 var(--uni-mono); letter-spacing:.12em; }
+  .turn .text { font:15px/1.6 var(--uni-font); overflow-wrap:anywhere; }
+  .turn[data-role="agent"] .text { color:var(--uni-ink); }
+  .empty {
+    display:grid; align-content:start; justify-items:start;
+    height:auto; max-width:78ch; padding:28px 16px 12px;
+  }
+  .empty .empty-title { margin:0; color:var(--uni-ink); font:600 16px/1.4 var(--uni-font); }
+  .empty p:not(.empty-title) { margin:5px 0 0; color:var(--uni-dim); font:13px/1.55 var(--uni-font); }
+  .empty code { color:var(--uni-ink); font:12px var(--uni-mono); }
+  .bar-zone {
+    padding:8px 12px calc(10px + env(safe-area-inset-bottom,0px));
+    background:var(--uni-panel);
+  }
+  .prompt { max-width:78ch; }
+  .prompt .shell {
+    min-height:58px; align-items:center; gap:8px;
+    padding:7px 8px 7px 13px; border-radius:9px;
+  }
+  .prompt textarea {
+    min-width:0; min-height:26px; max-height:112px;
+    padding:3px 0; font:16px/1.45 var(--uni-font);
+  }
+  .prompt .cluster { gap:3px; align-items:center; padding:0; }
+  .prompt .key, .prompt .send { width:40px; height:40px; border-radius:7px; }
+  .prompt .send { color:var(--uni-ink); }
+  .prompt .key { color:var(--uni-dim); }
+  .prompt .key:active, .prompt .send:active { background:var(--uni-module-hi); }
+  .prompt .chips[hidden] { display:none !important; }
+  .settings-head h2, .settings-section h3 { font-family:var(--uni-mono); }
+  .settings-section { padding:14px 0; }
+  @media(max-width:520px) {
+    .head { min-height:48px; padding:5px 12px; gap:8px; }
+    .head .state { font-size:9px; }
+    .head .state #state-text { max-width:66px; }
+    .model-pill { max-width:66vw; min-height:36px; font-size:11px; }
+    .head .settings-trigger { width:38px; height:38px; padding:0; }
+    .model-popover { top:52px; left:10px; width:calc(100vw - 20px); max-height:58dvh; }
+    .turns { padding:8px 14px 18px; }
+    .turn .text { font-size:15px; }
+    .empty { padding:24px 14px 10px; }
+    .bar-zone { padding:7px 10px calc(8px + env(safe-area-inset-bottom,0px)); }
+    .prompt .shell { min-height:56px; padding-left:12px; }
+  }
+  @media(prefers-reduced-motion:reduce) {
+    .model-popover, .model-option, .head button { transition:none!important; }
+  }
+
+
+  /* ---------- Model picker + settings, refined to the Agent surface ---------- */
+  .head { gap:9px; }
+  .model-pill {
+    max-width:min(62vw,330px); min-height:38px; padding:0 11px;
+    gap:9px; border-radius:8px; background:var(--uni-module);
+    border-color:rgba(148,143,134,.22);
+  }
+  .model-pill::before {
+    content:""; flex:none; width:7px; height:7px; border-radius:50%;
+    background:var(--uni-lamp); box-shadow:0 0 0 3px rgba(232,155,46,.10);
+  }
+  .model-pill .model-current { font-size:12px; letter-spacing:-.01em; }
+  .model-pill svg { transition:transform 180ms cubic-bezier(.22,1,.36,1); }
+  .model-pill[aria-expanded="true"] svg { transform:rotate(180deg); }
+  .model-pill[aria-expanded="true"] { border-color:rgba(232,155,46,.55); background:var(--uni-module-hi); }
+  .head .settings-trigger { border-radius:8px; }
+  .head .settings-trigger:active { transform:scale(.94); }
+  .model-popover {
+    position:fixed; z-index:30; top:56px; left:12px; width:min(410px,calc(100vw - 24px));
+    max-height:min(68dvh,520px); display:flex; flex-direction:column;
+    overflow:hidden; background:#191c20; border:1px solid #454b53;
+    border-radius:12px; box-shadow:0 22px 54px rgba(0,0,0,.52),0 3px 10px rgba(0,0,0,.24);
+    transform-origin:top left; animation:model-pop-in 190ms cubic-bezier(.22,1,.36,1) both;
+  }
+  @keyframes model-pop-in { from { opacity:0; transform:translateY(-7px) scale(.985); } to { opacity:1; transform:translateY(0) scale(1); } }
+  .model-picker-head { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:15px 15px 12px; }
+  .model-picker-title { display:grid; gap:3px; min-width:0; }
+  .model-picker-title strong { color:var(--uni-ink); font-size:13px; font-weight:650; letter-spacing:-.01em; }
+  .model-picker-title small { color:var(--uni-dim); font-size:10px; line-height:1.4; }
+  .model-count { flex:none; padding:4px 7px; border:1px solid var(--uni-rule); border-radius:5px; color:var(--uni-dim); font:10px/1.2 var(--uni-mono); }
+  .model-search {
+    min-height:42px; margin:0 10px 8px; padding:0 11px; gap:9px;
+    border:1px solid var(--uni-rule); border-radius:7px; background:#20242a;
+    transition:border-color 150ms ease,background 150ms ease;
+  }
+  .model-search:focus-within { border-color:rgba(232,155,46,.65); background:#24282e; }
+  .model-search input { font:13px/1.4 var(--uni-font); }
+  .model-search kbd { flex:none; min-width:19px; padding:2px 5px; text-align:center; border:1px solid var(--uni-rule); border-radius:4px; color:var(--uni-dim); font:10px var(--uni-mono); }
+  .model-options { min-height:64px; max-height:min(43dvh,350px); padding:4px 7px 8px; scrollbar-width:thin; scrollbar-color:var(--uni-rule) transparent; }
+  .model-option {
+    position:relative; isolation:isolate; overflow:hidden;
+    min-height:42px; padding:9px 11px; margin:2px 0; gap:10px;
+    border:1px solid transparent; border-radius:7px;
+    color:var(--uni-ink); font:12px/1.35 var(--uni-mono);
+    animation:model-row-in 220ms cubic-bezier(.22,1,.36,1) both;
+    animation-delay:calc(var(--row-index,0) * 14ms);
+    transition:background 150ms ease,border-color 150ms ease,transform 150ms ease;
+  }
+  @keyframes model-row-in { from { opacity:0; transform:translateY(4px); } to { opacity:1; transform:translateY(0); } }
+  .model-option::before {
+    content:""; position:absolute; z-index:-1; inset:0; opacity:0;
+    background:radial-gradient(170px circle at var(--spot-x,50%) var(--spot-y,50%),rgba(232,155,46,.10),transparent 72%);
+    transition:opacity 150ms ease;
+  }
+  .model-option:hover::before, .model-option:focus-visible::before { opacity:1; }
+  .model-option:hover { border-color:rgba(148,143,134,.20); background:rgba(255,255,255,.025); }
+  .model-option:active { transform:scale(.992); }
+  .model-option[aria-selected="true"] { border-color:rgba(232,155,46,.30); background:rgba(232,155,46,.085); }
+  .model-option .model-mark { width:8px; height:8px; border-color:#777d84; }
+  .model-option[aria-selected="true"] .model-mark { box-shadow:0 0 0 3px rgba(232,155,46,.12); }
+  .model-option .model-name { overflow-wrap:anywhere; }
+  .model-option .model-check { font:11px var(--uni-font); }
+  .model-empty { padding:22px 13px; text-align:center; color:var(--uni-dim); font-size:12px; }
+  .model-foot { padding:10px 14px 11px; border-top:1px solid rgba(58,63,71,.8); font-size:10px; }
+  .settings-scrim { z-index:40; background:rgba(4,5,7,.66); backdrop-filter:blur(2px); }
+  .settings-drawer {
+    z-index:41; width:min(480px,100vw); height:100dvh; max-height:100dvh;
+    padding:0; overflow:hidden; border-left:1px solid #454b53; border-radius:14px 0 0 14px;
+    background:#1a1d21; box-shadow:-24px 0 70px rgba(0,0,0,.42);
+    transform:translateX(104%); transition:transform 260ms cubic-bezier(.22,1,.36,1);
+  }
+  .settings-drawer.is-open { transform:translateX(0); }
+  .settings-head {
+    position:relative; top:auto; flex:none; z-index:2;
+    margin:0; padding:20px 20px 17px; gap:16px;
+    background:#1a1d21; border-bottom:1px solid var(--uni-rule);
+  }
+  .settings-heading { min-width:0; }
+  .settings-heading h2 { margin:0; color:var(--uni-ink); font:650 18px/1.25 var(--uni-font); letter-spacing:-.025em; text-transform:none; }
+  .settings-heading p { margin:5px 0 0; color:var(--uni-dim); font:11px/1.45 var(--uni-font); }
+  .settings-head .settings-close {
+    display:grid; place-items:center; flex:none; width:36px; height:36px; margin-left:auto;
+    padding:0; border:1px solid var(--uni-rule); border-radius:8px; color:var(--uni-dim);
+    background:var(--uni-module); transition:background 150ms ease,color 150ms ease,border-color 150ms ease;
+  }
+  .settings-head .settings-close:hover { color:var(--uni-ink); background:var(--uni-module-hi); border-color:#555c65; }
+  .settings-content { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; padding:2px 20px 18px; scrollbar-width:thin; scrollbar-color:var(--uni-rule) transparent; }
+  .settings-section { padding:20px 0 19px; border-bottom:1px solid rgba(58,63,71,.78); }
+  .settings-section-title { display:grid; gap:4px; margin-bottom:15px; }
+  .settings-section-title h3 { margin:0; color:var(--uni-ink); font:600 13px/1.3 var(--uni-font); letter-spacing:0; text-transform:none; }
+  .settings-section-title p { margin:0; color:var(--uni-dim); font:11px/1.5 var(--uni-font); }
+  .settings-field { gap:7px; margin:0 0 14px; }
+  .settings-field label { color:#b8b3aa; font:11px/1.3 var(--uni-font); }
+  .settings-field input, .settings-field select {
+    min-height:44px; padding:10px 12px; border:1px solid #424850; border-radius:7px;
+    background:#24282e; color:var(--uni-ink); font:13px/1.4 var(--uni-font);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.025);
+    transition:border-color 150ms ease,background 150ms ease;
+  }
+  .settings-field input:focus, .settings-field select:focus { border-color:rgba(232,155,46,.68); background:#292e34; }
+  .settings-field input::placeholder { color:#777d84; }
+  .settings-field select:disabled { color:#8d8981; opacity:.8; }
+  .settings-action {
+    display:flex; align-items:center; justify-content:center; gap:9px; width:100%; min-height:43px;
+    margin-top:2px; border:1px solid rgba(232,155,46,.32); border-radius:7px;
+    background:rgba(232,155,46,.075); color:#f0b35d; font:600 12px var(--uni-font);
+    transition:background 150ms ease,border-color 150ms ease;
+  }
+  .settings-action:hover { background:rgba(232,155,46,.13); border-color:rgba(232,155,46,.55); }
+  .settings-action:disabled { opacity:.55; cursor:wait; }
+  .settings-hint { margin:10px 0 0; font-size:10px; }
+  .settings-hint code { color:#c9c2b7; font:10px var(--uni-mono); }
+  .settings-toggle {
+    align-items:center; margin:0; padding:13px 12px; gap:11px;
+    border:1px solid var(--uni-rule); border-radius:8px; background:#22262b;
+  }
+  .settings-toggle input { flex:none; width:17px; height:17px; margin:0; accent-color:var(--uni-lamp); }
+  .settings-toggle span { display:grid; gap:4px; color:var(--uni-ink); font-size:12px; }
+  .settings-toggle strong { font-size:12px; font-weight:600; }
+  .settings-toggle small { color:var(--uni-dim); font-size:10px; line-height:1.45; }
+  .settings-plugin {
+    align-items:center; gap:11px; min-height:54px; padding:10px 11px;
+    border:0; border-top:1px solid rgba(58,63,71,.55); font-size:12px;
+  }
+  .settings-plugin:first-child { border-top:0; }
+  .settings-plugin input { flex:none; width:16px; height:16px; margin:0; accent-color:var(--uni-lamp); }
+  .settings-plugin span { min-width:0; color:var(--uni-ink); font-size:12px; }
+  .settings-plugin small { color:var(--uni-dim); font:10px var(--uni-mono); overflow-wrap:anywhere; }
+  .settings-footer {
+    flex:none; padding:13px 20px calc(14px + env(safe-area-inset-bottom,0px));
+    background:#1a1d21; border-top:1px solid var(--uni-rule);
+  }
+  .settings-save {
+    display:flex; align-items:center; justify-content:center; gap:9px; width:100%; min-height:46px;
+    margin:0; border:1px solid #f0b35d; border-radius:8px;
+    background:var(--uni-lamp); color:#21180c; font:700 12px var(--uni-font);
+    letter-spacing:.01em; transition:filter 150ms ease,transform 150ms ease;
+  }
+  .settings-save:hover { filter:brightness(1.07); background:var(--uni-lamp); }
+  .settings-save:active { transform:scale(.99); }
+  .settings-save:disabled { opacity:.55; cursor:wait; }
+  .settings-footer .settings-note { min-height:14px; margin:8px 0 0; font-size:10px; }
+  .settings-note.is-error { color:#e5a29a; }
+  @media(max-width:520px) {
+    .head { gap:7px; }
+    .model-pill { max-width:min(61vw,270px); }
+    .model-popover { max-height:68dvh; border-radius:11px; }
+    .model-options { max-height:42dvh; }
+    .settings-drawer { width:100vw; border:0; border-radius:0; }
+    .settings-head { padding:calc(15px + env(safe-area-inset-top,0px)) 17px 14px; }
+    .settings-content { padding:0 17px 16px; }
+    .settings-footer { padding:11px 17px calc(12px + env(safe-area-inset-bottom,0px)); }
+  }
+  @media(prefers-reduced-motion:reduce) {
+    .model-popover, .model-option, .model-pill svg, .settings-drawer,
+    .settings-scrim, .settings-trigger, .settings-close, .settings-action, .settings-save { animation:none!important; transition:none!important; }
+  }
+
+
+  /* ---------- Live activity rail + original pixel mascot ---------- */
+  .bar-zone { padding-top:7px; }
+  .activity-row {
+    position:relative; display:flex; align-items:center; gap:9px;
+    width:min(100%,78ch); min-height:38px; margin:0 auto 7px; padding:0 2px;
+    color:var(--uni-dim);
+  }
+  .mascot-wrap { position:relative; flex:none; width:31px; height:31px; }
+  .mascot {
+    display:grid; place-items:center; width:31px; height:31px; padding:5px;
+    border:1px solid rgba(232,155,46,.26); border-radius:7px;
+    background:#24282e; transition:transform 170ms cubic-bezier(.22,1,.36,1),border-color 170ms ease,background 170ms ease;
+    image-rendering:pixelated;
+  }
+  .mascot svg { display:block; width:20px; height:20px; image-rendering:pixelated; overflow:visible; }
+  .mascot:hover { transform:translateY(-2px); border-color:rgba(232,155,46,.65); background:#2c3036; }
+  .mascot:active { transform:scale(.92); }
+  .mascot.is-thinking { border-color:rgba(232,155,46,.65); }
+  .mascot.is-thinking svg { animation:mascot-hop 900ms ease-in-out infinite; }
+  .mascot.is-speaking svg { animation:mascot-bob 420ms ease-in-out 2; }
+  .mascot.is-error { border-color:rgba(210,119,105,.65); }
+  .mascot-eye { transform-box:fill-box; transform-origin:center; animation:mascot-blink 4.8s steps(1,end) infinite; }
+  .mascot-mouth { transition:height 120ms ease; }
+  .mascot.is-speaking .mascot-mouth { height:2px; }
+  .mascot-bubble {
+    position:absolute; z-index:35; left:0; bottom:calc(100% + 9px); width:min(255px,calc(100vw - 48px));
+    padding:10px 12px; border:1px solid #454b53; border-radius:8px;
+    background:#20242a; color:var(--uni-ink); font:11px/1.5 var(--uni-font);
+    box-shadow:0 12px 28px rgba(0,0,0,.35);
+    animation:mascot-bubble-in 180ms cubic-bezier(.22,1,.36,1) both;
+  }
+  .mascot-bubble::after {
+    content:""; position:absolute; left:12px; top:100%; width:7px; height:7px;
+    background:#20242a; border-right:1px solid #454b53; border-bottom:1px solid #454b53; transform:translateY(-4px) rotate(45deg);
+  }
+  .activity-spinner {
+    position:relative; flex:none; width:13px; height:13px; border:1.5px solid rgba(148,143,134,.28);
+    border-top-color:var(--uni-lamp); border-right-color:var(--uni-lamp); border-radius:50%;
+    opacity:.45; transform:rotate(-35deg);
+  }
+  .activity-row.is-busy .activity-spinner { opacity:1; animation:uni-cli-spin 720ms linear infinite; }
+  .activity-row.is-ready .activity-spinner { width:7px; height:7px; margin:0 3px; border:0; border-radius:2px; background:var(--uni-lamp); opacity:1; transform:rotate(45deg); }
+  .activity-row.is-error .activity-spinner { width:7px; height:7px; margin:0 3px; border:0; border-radius:50%; background:#d27769; opacity:1; }
+  .activity-label { min-width:0; overflow:hidden; color:#aaa49a; font:11px/1.4 var(--uni-mono); text-overflow:ellipsis; white-space:nowrap; }
+  .activity-row.is-busy .activity-label { color:#d8c5a7; }
+  .activity-row.is-ready .activity-label { color:#b9b2a6; }
+  .activity-row.is-error .activity-label { color:#d99a90; }
+  .activity-meta { margin-left:auto; flex:none; color:#6e716f; font:9px/1 var(--uni-mono); letter-spacing:.1em; }
+  @keyframes uni-cli-spin { to { transform:rotate(325deg); } }
+  @keyframes mascot-hop { 0%,100% { transform:translateY(0); } 45% { transform:translateY(-2px); } }
+  @keyframes mascot-bob { 0%,100% { transform:translateY(0); } 50% { transform:translateY(-1px); } }
+  @keyframes mascot-blink { 0%,94%,100% { transform:scaleY(1); } 96% { transform:scaleY(.12); } }
+  @keyframes mascot-bubble-in { from { opacity:0; transform:translateY(4px) scale(.98); } to { opacity:1; transform:translateY(0) scale(1); } }
+  @media(max-width:520px) {
+    .activity-row { min-height:35px; margin-bottom:6px; gap:8px; }
+    .activity-meta { font-size:8px; }
+  }
+  @media(prefers-reduced-motion:reduce) {
+    .activity-spinner,.mascot svg,.mascot-eye,.mascot-bubble { animation:none!important; }
+    .mascot,.mascot-mouth { transition:none!important; }
+  }
+
+  /* UniAgent welcome: calm editorial layout, not a blank transcript. */
+  .welcome {
+    min-height:100%; height:auto; align-content:center; justify-items:center;
+    padding:clamp(26px,6vh,64px) 18px 24px; text-align:center;
+  }
+  .welcome-main { width:min(100%,560px); display:flex; flex-direction:column; align-items:center; }
+  .welcome-mark { width:58px; height:58px; display:grid; place-items:center; margin-bottom:22px; }
+  .welcome-mark svg { width:100%; height:100%; image-rendering:pixelated; filter:drop-shadow(0 7px 12px rgba(0,0,0,.18)); }
+  .welcome-kicker { margin:0 0 12px!important; color:var(--uni-lamp)!important; font:10px/1.3 var(--uni-mono)!important; letter-spacing:.18em; }
+  .welcome h1 { margin:0; color:var(--uni-ink); font:600 clamp(27px,5vw,38px)/1.14 var(--uni-font); letter-spacing:-.045em; text-wrap:balance; }
+  .welcome-copy { max-width:42ch; margin:13px auto 0!important; color:#aaa49a!important; font:14px/1.65 var(--uni-font)!important; text-wrap:pretty; }
+  .welcome-suggestions { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; width:100%; margin-top:28px; text-align:left; }
+  .welcome-suggestion { display:grid; grid-template-columns:24px minmax(0,1fr) 12px; align-items:start; gap:8px; min-height:82px; padding:12px 10px; border:1px solid var(--uni-rule); border-radius:9px; background:rgba(42,46,52,.48); text-align:left; transition:background 150ms ease,border-color 150ms ease,transform 150ms ease; }
+  .welcome-suggestion:hover { background:var(--uni-module); border-color:#5a5143; transform:translateY(-2px); }
+  .suggestion-icon { display:grid; place-items:center; width:23px; height:23px; color:var(--uni-lamp); }
+  .suggestion-icon svg,.suggestion-arrow svg { width:15px; height:15px; fill:none; stroke:currentColor; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; }
+  .welcome-suggestion strong { display:block; color:var(--uni-ink); font:600 11.5px/1.35 var(--uni-font); }
+  .welcome-suggestion small { display:block; margin-top:5px; color:var(--uni-dim); font:10.5px/1.45 var(--uni-font); }
+  .suggestion-arrow { display:grid; place-items:center; color:#77736c; }
+  .welcome-setup { display:inline-flex; align-items:center; gap:8px; min-height:40px; margin-top:15px; padding:0 12px; color:#c5a16e; font:11px/1 var(--uni-font); border-radius:6px; }
+  .welcome-setup:hover { background:rgba(232,155,46,.08); color:#e8b86f; }
+  .welcome-foot { display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:8px; margin:30px 0 0!important; color:#77736c!important; font:9px/1.5 var(--uni-mono)!important; letter-spacing:.08em; }
+  .welcome-foot span { color:var(--uni-dim); letter-spacing:0; font:10px/1.5 var(--uni-font); }
+  .welcome-foot code { color:var(--uni-ink); font:10px var(--uni-mono); }
+  @media(max-width:560px) {
+    .welcome { padding:28px 14px 20px; }
+    .welcome-mark { width:50px; height:50px; margin-bottom:18px; }
+    .welcome h1 { font-size:29px; }
+    .welcome-copy { max-width:34ch; font-size:13px!important; }
+    .welcome-suggestions { grid-template-columns:1fr; gap:7px; margin-top:22px; }
+    .welcome-suggestion { min-height:58px; grid-template-columns:25px minmax(0,1fr) 12px; align-items:center; padding:9px 11px; }
+    .welcome-suggestion small { margin-top:2px; }
+    .welcome-foot { margin-top:18px!important; }
+  }
+  @media(prefers-reduced-motion:reduce) { .welcome-suggestion { transition:none; } }
+
+</style></head><body>
+<header class="head" aria-label="Controles do chat">
+  <button type="button" class="model-pill" id="model-btn" aria-label="Escolher modelo" aria-controls="model-popover" aria-expanded="false">
+    <span class="model-current" id="model-label">Escolher modelo</span>
+    <svg class="icon" width="13" height="13" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 7.5 5 5 5-5"/></svg>
+  </button>
+  <button type="button" class="settings-trigger" id="settings-open" aria-label="Abrir configurações" aria-controls="settings-drawer" aria-expanded="false">
+    <svg class="icon" width="17" height="17" viewBox="0 0 20 20" aria-hidden="true"><path d="M8.2 2.8h3.6l.5 2a5.7 5.7 0 0 1 1.3.8l2-.5 1.8 3.1-1.5 1.5v1.6l1.5 1.5-1.8 3.1-2-.5a5.7 5.7 0 0 1-1.3.8l-.5 2H8.2l-.5-2a5.7 5.7 0 0 1-1.3-.8l-2 .5-1.8-3.1 1.5-1.5V9.7L2.6 8.2l1.8-3.1 2 .5a5.7 5.7 0 0 1 1.3-.8z"/><circle cx="10" cy="10.5" r="2.2"/></svg>
+  </button>
+</header>
+<div class="model-popover" id="model-popover" hidden>
+  <div class="model-picker-head">
+    <div class="model-picker-title"><strong>Escolher modelo</strong><small id="model-current-caption">O modelo ativo aparece marcado.</small></div>
+    <span class="model-count" id="model-count">—</span>
+  </div>
+  <label class="model-search">
+    <svg class="icon" width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg>
+    <input id="model-search" type="search" placeholder="Filtrar modelos…" autocomplete="off" aria-label="Filtrar modelos">
+    <kbd>/</kbd>
+  </label>
+  <div class="model-options" id="model-options" role="listbox" aria-label="Modelos disponíveis"><p class="model-empty">Configure o provedor para carregar os modelos.</p></div>
+  <p class="model-foot" id="model-foot">A seleção é salva automaticamente.</p>
+</div>
+
+<div class="log" id="log">
+  <section class="empty welcome" id="empty" aria-labelledby="welcome-title">
+    <div class="welcome-main">
+      <div class="welcome-mark" aria-hidden="true">
+        <svg viewBox="0 0 48 48" shape-rendering="crispEdges">
+          <rect x="22" y="2" width="4" height="5" fill="#E89B2E"/>
+          <rect x="20" y="7" width="8" height="3" fill="#E8E4DC"/>
+          <rect x="9" y="11" width="30" height="27" fill="#E89B2E"/>
+          <rect x="5" y="17" width="4" height="10" fill="#E89B2E"/>
+          <rect x="39" y="17" width="4" height="10" fill="#E89B2E"/>
+          <rect x="13" y="15" width="22" height="19" fill="#24282E"/>
+          <rect x="17" y="20" width="4" height="6" fill="#F3D7A8"/>
+          <rect x="27" y="20" width="4" height="6" fill="#F3D7A8"/>
+          <rect x="21" y="29" width="6" height="2" fill="#F3D7A8"/>
+          <rect x="15" y="38" width="18" height="5" fill="#E89B2E"/>
+          <rect x="12" y="43" width="8" height="3" fill="#E89B2E"/>
+          <rect x="28" y="43" width="8" height="3" fill="#E89B2E"/>
+        </svg>
+      </div>
+      <p class="welcome-kicker">UM ESPAÇO PARA PENSAR</p>
+      <h1 id="welcome-title">Olá. O que vamos<br class="welcome-break"> construir hoje?</h1>
+      <p class="welcome-copy">Sou o UniAgent. Posso ajudar você a explorar ideias, resolver dúvidas e transformar planos em algo concreto.</p>
+      <div class="welcome-suggestions" aria-label="Sugestões para começar">
+        <button type="button" class="welcome-suggestion" data-prompt="Me ajude a explorar uma ideia que estou tendo."><span class="suggestion-icon" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M10 2v16M2 10h16M4.3 4.3l11.4 11.4M15.7 4.3 4.3 15.7"/></svg></span><span><strong>Explorar uma ideia</strong><small>Comece com algo que está pensando</small></span><span class="suggestion-arrow" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M5 15 15 5M6 5h9v9"/></svg></span></button>
+        <button type="button" class="welcome-suggestion" data-prompt="Explique este assunto de um jeito claro, com exemplos."><span class="suggestion-icon" aria-hidden="true"><svg viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg></span><span><strong>Aprender algo novo</strong><small>Entenda um tema passo a passo</small></span><span class="suggestion-arrow" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M5 15 15 5M6 5h9v9"/></svg></span></button>
+        <button type="button" class="welcome-suggestion" data-prompt="Me ajude a organizar este plano em etapas práticas."><span class="suggestion-icon" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M4 15.5 15.5 4M6 4h9.5v9.5"/></svg></span><span><strong>Organizar um plano</strong><small>Transforme uma intenção em próximos passos</small></span><span class="suggestion-arrow" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M5 15 15 5M6 5h9v9"/></svg></span></button>
+      </div>
+      <button type="button" class="welcome-setup" id="welcome-setup">Configurar modelo <span aria-hidden="true">→</span></button>
+    </div>
+    <p class="welcome-foot">DICA <span>Use <code>@</code> para abrir plugins autorizados ou <code>/</code> para ver comandos.</span></p>
+  </section>
+  <div class="turns" id="turns" hidden></div>
+</div>
+
+<div class="bar-zone">
+  <div class="activity-row" id="activity-row">
+    <div class="mascot-wrap">
+      <button class="mascot" id="mascot" type="button" aria-label="Conheça Nubi, o mascote do Uni" aria-expanded="false">
+        <svg viewBox="0 0 16 16" role="img" aria-label="Nubi, pequeno robô pixelado" shape-rendering="crispEdges">
+          <rect x="7" y="0" width="2" height="2" fill="#E89B2E"/>
+          <rect x="7" y="2" width="2" height="1" fill="#E8E4DC"/>
+          <rect x="3" y="3" width="10" height="9" fill="#E89B2E"/>
+          <rect x="2" y="5" width="1" height="3" fill="#E89B2E"/>
+          <rect x="13" y="5" width="1" height="3" fill="#E89B2E"/>
+          <rect x="4" y="4" width="8" height="7" fill="#24282E"/>
+          <rect class="mascot-eye" x="6" y="6" width="1" height="2" fill="#F3D7A8"/>
+          <rect class="mascot-eye" x="10" y="6" width="1" height="2" fill="#F3D7A8"/>
+          <rect class="mascot-mouth" x="7" y="9" width="2" height="1" fill="#F3D7A8"/>
+          <rect x="5" y="12" width="6" height="2" fill="#E89B2E"/>
+          <rect x="4" y="14" width="3" height="1" fill="#E89B2E"/>
+          <rect x="9" y="14" width="3" height="1" fill="#E89B2E"/>
+          <rect x="7" y="12" width="2" height="1" fill="#24282E"/>
+        </svg>
+      </button>
+      <div class="mascot-bubble" id="mascot-bubble" hidden role="status">Oi! Eu sou Nubi. Vamos criar alguma coisa?</div>
+    </div>
+    <span class="activity-spinner" id="activity-spinner" aria-hidden="true"></span>
+    <span class="activity-label" id="activity-label" role="status" aria-live="polite">Preparando o Uni…</span>
+    <span class="activity-meta" id="activity-meta">UNI / AGENT</span>
+  </div>
+  <form class="prompt" id="prompt" autocomplete="off">
+    <div class="menu" id="menu" hidden role="listbox" aria-label="Sugestões"></div>
+    <div class="chips" id="chips" hidden></div>
+    <div class="shell">
+      <textarea id="input" rows="1" placeholder="Converse com o UniAgent…" aria-label="Mensagem para o UniAgent"></textarea>
+      <span class="cluster">
+        <button type="button" class="key" id="plus-btn" aria-label="Abrir plugins autorizados" aria-expanded="false">
+          <svg class="icon" width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5v11M4.5 10h11" /></svg>
+        </button>
+        <button type="submit" class="send" id="send-btn" aria-label="Enviar mensagem" disabled>
+          <span class="glyph" aria-hidden="true">
+            <svg class="icon g-send" width="18" height="18" viewBox="0 0 24 24"><path d="M12 4.5 18.5 11 14.25 11 14.25 19.5 9.75 19.5 9.75 11 5.5 11Z" /></svg>
+            <svg class="icon g-stop" width="18" height="18" viewBox="0 0 24 24"><path d="M12 6 18 6 18 12 18 18 6 18 6 12 6 6Z" /></svg>
+          </span>
+        </button>
+      </span>
+    </div>
+  </form>
+</div>
+
+<div class="settings-scrim" id="settings-scrim"></div>
+<aside class="settings-drawer" id="settings-drawer" aria-label="Configurações do UniAgent" aria-hidden="true">
+  <div class="settings-head">
+    <div class="settings-heading"><h2>Configurações</h2><p>Conexão e permissões do UniAgent.</p></div>
+    <button type="button" class="settings-close" id="settings-close" aria-label="Fechar configurações">
+      <svg class="icon" width="17" height="17" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>
+    </button>
+  </div>
+  <div class="settings-content">
+    <section class="settings-section">
+      <div class="settings-section-title"><h3>Provedor</h3><p>Conecte qualquer API compatível com o formato OpenAI.</p></div>
+      <div class="settings-field"><label for="base">Base URL</label><input id="base" autocomplete="url" inputmode="url" placeholder="https://api.openai.com/v1"></div>
+      <div class="settings-field"><label for="key">API key</label><input id="key" type="password" autocomplete="off" placeholder="Cole sua chave de API"></div>
+      <div class="settings-field"><label for="model">Modelo padrão</label><select id="model" disabled><option value="">Busque os modelos do provedor primeiro</option></select></div>
+      <button type="button" class="settings-action" id="load-models">
+        <svg class="icon" width="15" height="15" viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10a6 6 0 1 1-1.6-4.1M16 3v4h-4"/></svg>
+        <span>Buscar modelos disponíveis</span>
+      </button>
+      <p class="settings-note settings-hint">A chave é armazenada localmente em <code>~/.uni/ai.json</code>. Prefira HTTPS.</p>
+    </section>
+    <section class="settings-section">
+      <div class="settings-section-title"><h3>Ferramentas</h3><p>Controle o que o modelo pode acionar.</p></div>
+      <label class="settings-toggle"><input type="checkbox" id="tools"><span><strong>Permitir ferramentas</strong><small>Calculadora, data e hora e abertura de plugins autorizados.</small></span></label>
+    </section>
+    <section class="settings-section settings-plugins-section">
+      <div class="settings-section-title"><h3>Plugins autorizados</h3><p>Escolha quais plugins podem ser usados como ferramentas.</p></div>
+      <div id="plugins-list"><p class="settings-note">Carregando plugins…</p></div>
+    </section>
+  </div>
+  <footer class="settings-footer">
+    <button type="button" class="settings-save" id="settings-save">
+      <span>Salvar alterações</span>
+      <svg class="icon" width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10.5 8 14l8-8"/></svg>
+    </button>
+    <p class="settings-note" id="settings-note" role="status">Suas permissões ficam sob seu controle.</p>
+  </footer>
+</aside>
+<script>
+(() => {
+  "use strict";
+  const $ = id => document.getElementById(id);
+  const form=$("prompt"), input=$("input"), sendBtn=$("send-btn"), plusBtn=$("plus-btn");
+  const menu=$("menu"), turns=$("turns"), empty=$("empty"), log=$("log");
+  const drawer=$("settings-drawer"), scrim=$("settings-scrim"), activityRow=$("activity-row"), activityLabel=$("activity-label"), activitySpinner=$("activity-spinner"), mascot=$("mascot"), mascotBubble=$("mascot-bubble");
+  const modelBtn=$("model-btn"), modelPopover=$("model-popover"), modelOptions=$("model-options"), modelSearch=$("model-search");
+  let history=[], settings={}, plugins=[], availableModels=[], modelsFetched=false, busy=false, mode=null, cursor=0, rows=[], closingTimer=null, modelsLoading=false, activityMode="ready", mascotBubbleOpen=false;
+
+  const api=(path,method="GET",body)=>new Promise((resolve,reject)=>{
+    const id=Date.now()+"-"+Math.random().toString(36).slice(2);
+    const timer=setTimeout(()=>{removeEventListener("message",receive);reject(Error("O painel Uni não respondeu a tempo."))},30000);
+    function receive(e){
+      if(e.source!==parent||e.data?.type!=="uni:api:result"||e.data.id!==id)return;
+      clearTimeout(timer);removeEventListener("message",receive);
+      e.data.error?reject(Error(e.data.error)):resolve(e.data.result);
+    }
+    addEventListener("message",receive);
+    parent.postMessage({type:"uni:api",id,path,method,body},"*");
+  });
+
+  const note=(message,error=false)=>{$("settings-note").textContent=message;$("settings-note").classList.toggle("is-error",error)};
+  const openSettings=()=>{closeModelPicker();drawer.classList.add("is-open");scrim.classList.add("is-open");drawer.setAttribute("aria-hidden","false");$("settings-open").setAttribute("aria-expanded","true");$("base").focus()};
+  const closeSettings=()=>{drawer.classList.remove("is-open");scrim.classList.remove("is-open");drawer.setAttribute("aria-hidden","true");$("settings-open").setAttribute("aria-expanded","false");$("settings-open").focus()};
+  const sync=()=>{
+    form.classList.toggle("is-armed",input.value.trim().length>0&&!busy);
+    sendBtn.disabled=!input.value.trim()||busy;
+    sendBtn.setAttribute("aria-label",busy?"Aguarde a resposta":"Enviar mensagem");
+  };
+  const setActivity=(mode,label)=>{
+    activityMode=mode;
+    activityRow.classList.toggle("is-busy",mode==="busy");
+    activityRow.classList.toggle("is-ready",mode==="ready");
+    activityRow.classList.toggle("is-error",mode==="error");
+    activityLabel.textContent=label;
+    mascot.classList.toggle("is-thinking",mode==="busy");
+    mascot.classList.toggle("is-error",mode==="error");
+    mascot.classList.toggle("is-speaking",mode==="speaking");
+    activitySpinner.setAttribute("aria-label",mode==="busy"?"Em andamento":"");
+  };
+  const status=()=>{
+    const name=settings.model||"Escolher modelo";
+    $("model-label").textContent=name;
+    modelBtn.title=settings.model||"Escolher um modelo";
+    modelBtn.setAttribute("aria-label",settings.model?"Modelo atual: "+settings.model+". Escolher outro modelo":"Escolher modelo");
+    setActivity("ready",settings.model?"Pronto para conversar":"Configure um modelo para começar");
+    $("welcome-setup").hidden=!!settings.model;
+  };
+  const setModelOptions=(models,selected="")=>{
+    availableModels=[...new Set(models.filter(name=>typeof name==="string"&&name.trim()))];
+    if(selected&&!availableModels.includes(selected))availableModels.unshift(selected);
+    const select=$("model");select.replaceChildren();
+    const placeholder=document.createElement("option");
+    placeholder.value="";placeholder.textContent=availableModels.length?"Escolha um modelo…":"Busque os modelos do provedor primeiro";
+    select.append(placeholder);
+    availableModels.forEach(name=>{const option=document.createElement("option");option.value=name;option.textContent=name;select.append(option)});
+    select.disabled=!availableModels.length;
+    select.value=availableModels.includes(selected)?selected:"";
+    renderModelOptions(modelSearch.value);
+  };
+  const renderModelOptions=(query="")=>{
+    const q=query.trim().toLowerCase();
+    const matches=availableModels.filter(name=>name.toLowerCase().includes(q));
+    const count=$("model-count");if(count)count.textContent=availableModels.length?String(matches.length)+" / "+availableModels.length:"0 modelos";
+    const caption=$("model-current-caption");if(caption)caption.textContent=settings.model?"Em uso: "+settings.model:"Nenhum modelo selecionado";
+    modelOptions.replaceChildren();
+    if(!matches.length){const p=document.createElement("p");p.className="model-empty";p.textContent=availableModels.length?"Nenhum modelo corresponde à busca.":"Nenhum modelo carregado. Confira a conexão nas configurações.";modelOptions.append(p);return}
+    matches.forEach((name,index)=>{
+      const selected=name===settings.model;
+      const button=document.createElement("button");button.type="button";button.className="model-option";button.style.setProperty("--row-index",index);button.dataset.model=name;button.setAttribute("role","option");button.setAttribute("aria-selected",String(selected));
+      const mark=document.createElement("span");mark.className="model-mark";
+      const label=document.createElement("span");label.className="model-name";label.textContent=name;
+      const check=document.createElement("span");check.className="model-check";check.textContent=selected?"✓":"";
+      button.append(mark,label,check);
+      button.addEventListener("pointermove",event=>{const rect=button.getBoundingClientRect();button.style.setProperty("--spot-x",(event.clientX-rect.left)+"px");button.style.setProperty("--spot-y",(event.clientY-rect.top)+"px")});
+      button.addEventListener("click",()=>void chooseModel(name));modelOptions.append(button);
+    });
+  };
+  const closeModelPicker=()=>{modelPopover.hidden=true;modelBtn.setAttribute("aria-expanded","false")};
+  const fetchModels=async(baseUrl,apiKey="")=>{
+    if(modelsLoading)return availableModels;
+    modelsLoading=true;setActivity("busy","Buscando modelos…");modelOptions.replaceChildren();const loading=document.createElement("p");loading.className="model-empty";loading.textContent="Buscando modelos disponíveis…";modelOptions.append(loading);
+    try{const result=await api("/api/ai/models","POST",{baseUrl,apiKey});const models=Array.isArray(result.models)?result.models:[];modelsFetched=true;setModelOptions(models,settings.model||"");return models}
+    catch(error){modelsFetched=false;throw error}
+    finally{modelsLoading=false;if(!busy)setActivity("ready",settings.model?"Pronto para conversar":"Modelos carregados")}
+  };
+  const chooseModel=async(model)=>{
+    if(model===settings.model){closeModelPicker();return}
+    const button=[...modelOptions.querySelectorAll(".model-option")].find(item=>item.dataset.model===model);
+    if(button)button.disabled=true;
+    modelFoot.textContent="Salvando modelo…";
+    try{
+      const result=await api("/api/ai/settings","POST",{baseUrl:settings.baseUrl||$("base").value,model,allowTools:!!settings.allowTools,allowedPlugins:settings.allowedPlugins||[]});
+      settings=result.settings||{...settings,model};
+      if(!availableModels.includes(model))availableModels.unshift(model);
+      setModelOptions(availableModels,model);status();closeModelPicker();
+    }catch(error){modelFoot.textContent=error.message;}
+  };
+  const modelFoot=$("model-foot");
+  const loadSettings=async()=>{
+    try{
+      const result=await api("/api/ai/settings");
+      settings=result.settings||{};plugins=result.plugins||[];
+      $("base").value=settings.baseUrl||"https://api.openai.com/v1";
+      setModelOptions(availableModels.length?availableModels:(settings.model?[settings.model]:[]),settings.model||"");
+      $("key").value="";
+      $("key").placeholder=settings.hasApiKey?"Chave salva — deixe vazio para manter":"Cole sua chave de API";
+      $("tools").checked=!!settings.allowTools;
+      const list=$("plugins-list");list.replaceChildren();
+      if(!plugins.length){const p=document.createElement("p");p.className="settings-note";p.textContent="Nenhum plugin instalado ainda.";list.append(p)}
+      plugins.forEach(plugin=>{
+        const label=document.createElement("label");label.className="settings-plugin";
+        const check=document.createElement("input");check.type="checkbox";check.value=plugin.id;check.checked=(settings.allowedPlugins||[]).includes(plugin.id);check.disabled=!settings.allowTools;
+        const text=document.createElement("span");text.textContent=plugin.name;
+        const small=document.createElement("small");small.textContent=plugin.id;text.append(small);
+        label.append(check,text);list.append(label);
+      });
+      status();note("Configurações carregadas.");
+    }catch(error){note(error.message,true);stateText.textContent="sem conexão"}
+  };
+  $("tools").addEventListener("change",()=>{$("plugins-list").querySelectorAll("input").forEach(check=>check.disabled=!$("tools").checked)});
+  $("settings-save").addEventListener("click",async()=>{
+    const body={baseUrl:$("base").value,model:$("model").value||settings.model||"",allowTools:$("tools").checked,allowedPlugins:[...$("plugins-list").querySelectorAll("input:checked")].map(x=>x.value)};
+    if($("key").value.trim())body.apiKey=$("key").value.trim();
+    $("settings-save").disabled=true;
+    try{const result=await api("/api/ai/settings","POST",body);settings=result.settings||{};$("key").value="";await loadSettings();note("Configuração salva. O agente está pronto.");}
+    catch(error){note(error.message,true)}
+    finally{$("settings-save").disabled=false}
+  });
+  const invalidateModels=()=>{
+    modelsFetched=false;setModelOptions([],"");
+    note("Base URL ou chave alterada. Busque os modelos novamente antes de salvar.");
+  };
+  $("base").addEventListener("input",invalidateModels);
+  $("key").addEventListener("input",invalidateModels);
+  $("load-models").addEventListener("click",async()=>{
+    const baseUrl=$("base").value.trim();
+    const apiKey=$("key").value.trim();
+    if(!baseUrl){note("Informe a Base URL do provedor.",true);$("base").focus();return}
+    if(!apiKey&&!settings.hasApiKey){note("Informe a chave de API.",true);$("key").focus();return}
+    $("load-models").disabled=true;
+    $("load-models").textContent="buscando modelos…";
+    try{
+      const models=await fetchModels(baseUrl,apiKey);
+      note(models.length+" modelos encontrados. Escolha pelo botão compacto no topo ou neste seletor.");
+    }catch(error){modelsFetched=false;setModelOptions([],"");note(error.message,true)}
+    finally{$("load-models").disabled=false;$("load-models").textContent="buscar modelos do provedor"}
+  });
+
+  const ms=(name,fallback)=>{const value=parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name));return Number.isFinite(value)?value:fallback};
+
+  const stream=block=>{
+    const parts=block.textContent.split(/(\s+)/);block.textContent="";
+    const spans=[];
+    for(const part of parts){if(/^\s+$/.test(part)){block.append(part);continue}const span=document.createElement("span");span.className="t-stream-w";span.textContent=part;block.append(span);spans.push(span)}
+    spans.forEach((span,index)=>setTimeout(()=>span.classList.add("is-in"),index*ms("--stream-gap",24)));
+  };
+  const addTurn=(role,text)=>{
+    empty.hidden=true;turns.hidden=false;
+    const turn=document.createElement("article");turn.className="turn";turn.dataset.role=role;
+    const who=document.createElement("p");who.className="who";
+    if(role==="agent"){const lamp=document.createElement("span");lamp.className="lamp";const name=document.createElement("span");name.textContent="uniagent";who.append(lamp,name)}
+    else who.textContent="você";
+    const body=document.createElement("p");body.className="text";body.textContent=text;turn.append(who,body);turns.append(turn);
+    if(role==="agent")stream(body);
+    log.scrollTop=log.scrollHeight;
+  };
+  const openPlugin=id=>{
+    if(!settings.allowedPlugins?.includes(id)){addTurn("agent","Esse plugin não está autorizado nas configurações.");return}
+    parent.postMessage({type:"uni:open-plugin",id},"*");
+    addTurn("agent","Abrindo "+(plugins.find(p=>p.id===id)?.name||id)+".");
+  };
+  const runCommand=key=>{
+    if(key==="clear"){history=[];turns.replaceChildren();turns.hidden=true;empty.hidden=false;return}
+    if(key==="help"){addTurn("agent","Posso conversar com o modelo configurado, usar calculadora e data/hora quando as ferramentas estiverem ligadas e abrir plugins que você autorizou. Use @ para abrir um plugin autorizado, /clear para limpar a conversa e os ajustes para escolher modelo e permissões.");return}
+    if(key==="settings"){openSettings();return}
+  };
+  const COMMANDS=[{key:"clear",name:"/clear",desc:"limpar esta conversa"},{key:"help",name:"/help",desc:"ver o que o Uni pode fazer"},{key:"settings",name:"/settings",desc:"abrir configurações"}];
+  const token=()=>{const match=/(^|\s)([/@])([\w-]*)$/.exec(input.value);return match?{kind:match[2]==="@"?"sources":"commands",query:match[3].toLowerCase()}:null};
+  const closeMenuFx=()=>{if(!menu.classList.contains("is-open"))return;menu.classList.remove("is-open");menu.classList.add("is-closing");if(closingTimer)clearTimeout(closingTimer);closingTimer=setTimeout(()=>menu.classList.remove("is-closing"),ms("--dropdown-close-dur",150))};
+  const closeMenu=()=>{mode=null;closeMenuFx();setTimeout(()=>{if(!mode)menu.hidden=true},ms("--dropdown-close-dur",150));plusBtn.setAttribute("aria-expanded","false")};
+  const renderMenu=()=>{
+    const current=mode?{kind:mode,query:token()?.query||""}:token();
+    if(!current){closeMenuFx();setTimeout(()=>{if(!mode)menu.hidden=true},150);plusBtn.setAttribute("aria-expanded","false");return}
+    const query=current.query;
+    rows=current.kind==="sources"
+      ?plugins.filter(p=>(settings.allowedPlugins||[]).includes(p.id)&&(p.name+" "+p.id).toLowerCase().includes(query)).map(p=>({key:p.id,name:p.name,desc:"abrir plugin autorizado",plugin:true}))
+      :COMMANDS.filter(c=>c.name.slice(1).startsWith(query));
+    menu.replaceChildren();
+    const heading=document.createElement("p");heading.className="label";
+    heading.innerHTML=current.kind==="sources"?'plugins <b>autorizados</b>':'uni <b>comandos</b>';menu.append(heading);
+    if(!rows.length){const none=document.createElement("p");none.className="none";none.textContent=current.kind==="sources"?"Nenhum plugin instalado.":"Nenhum comando encontrado.";menu.append(none)}
+    rows.forEach((row,index)=>{
+      const button=document.createElement("button");button.type="button";button.className="row";button.setAttribute("role","option");button.setAttribute("aria-selected",String(index===cursor));
+      const icon=document.createElement("span");icon.textContent=row.plugin?"↗":"";
+      const name=document.createElement("span");name.className="name";name.textContent=row.name;
+      const desc=document.createElement("span");desc.className="desc";desc.textContent=row.desc||"";
+      button.append(icon,name,desc);button.addEventListener("pointerenter",()=>{cursor=index;paint()});button.addEventListener("click",()=>pick(row));menu.append(button);
+    });
+    menu.hidden=false;plusBtn.setAttribute("aria-expanded",String(current.kind==="sources"));menu.classList.remove("is-closing");menu.classList.add("is-open");paint();
+  };
+  const paint=()=>menu.querySelectorAll(".row").forEach((row,index)=>row.setAttribute("aria-selected",String(index===cursor)));
+  const pick=row=>{
+    const current=token();
+    if(current)input.value=input.value.slice(0,input.value.length-current.query.length-1).trimEnd();
+    closeMenu();fit();sync();
+    if(row.plugin){openPlugin(row.key);input.focus();return}
+    runCommand(row.key);input.focus();
+  };
+  const fit=()=>{input.style.height="0px";const max=24*4;input.style.height=Math.min(input.scrollHeight,max)+"px";input.style.overflowY=input.scrollHeight>max?"auto":"hidden"};
+  const send=async()=>{
+    const text=input.value.trim();if(!text||busy)return;
+    if(!settings.model){openSettings();note("Escolha e salve um modelo antes de conversar.",true);return}
+    history.push({role:"user",content:text});history=history.slice(-60);input.value="";fit();sync();closeMenu();addTurn("you",text);
+    busy=true;sync();setActivity("busy","UniAgent está pensando…");
+    try{
+      const result=await api("/api/ai/chat","POST",{messages:history});
+      busy=false;sync();setActivity("speaking","Resposta recebida");
+      const answer=result.reply||"(o modelo não retornou texto)";
+      history.push({role:"assistant",content:answer});history=history.slice(-60);
+      addTurn("agent",answer);setActivity("ready","Resposta concluída");
+      if(result.openPlugin)openPlugin(result.openPlugin);
+    }catch(error){busy=false;sync();setActivity("error","Falha na resposta · tente novamente");addTurn("agent","Não consegui concluir: "+error.message)}
+    input.focus();
+  };
+
+  input.addEventListener("input",()=>{fit();sync();cursor=0;mode=token()?.kind||null;renderMenu()});
+  input.addEventListener("keydown",event=>{
+    if(!menu.hidden&&rows.length){
+      if(event.key==="ArrowDown"||event.key==="ArrowUp"){event.preventDefault();cursor=(cursor+(event.key==="ArrowDown"?1:rows.length-1))%rows.length;paint();return}
+      if(event.key==="Enter"&&!event.shiftKey){event.preventDefault();pick(rows[cursor]);return}
+      if(event.key==="Tab"){event.preventDefault();pick(rows[cursor]);return}
+    }
+    if(event.key==="Escape"&&!menu.hidden){event.preventDefault();closeMenu();return}
+    if(event.key==="Enter"&&!event.shiftKey){event.preventDefault();send()}
+  });
+  input.addEventListener("focus",()=>form.classList.add("is-focused"));
+  input.addEventListener("blur",()=>form.classList.remove("is-focused"));
+  plusBtn.addEventListener("click",()=>{mode=mode==="sources"?null:"sources";cursor=0;if(mode)renderMenu();else closeMenu();input.focus()});
+  form.addEventListener("submit",event=>{event.preventDefault();send()});
+  document.querySelectorAll(".welcome-suggestion").forEach(button=>button.addEventListener("click",()=>{input.value=button.dataset.prompt||"";fit();sync();input.focus()}));
+  $("welcome-setup").addEventListener("click",openSettings);
+  document.addEventListener("pointerdown",event=>{if(!menu.hidden&&!menu.contains(event.target)&&event.target!==plusBtn)closeMenu()});
+  $("settings-open").addEventListener("click",openSettings);
+  modelBtn.addEventListener("click",async()=>{
+    if(!modelPopover.hidden){closeModelPicker();return}
+    if(!settings.hasApiKey){openSettings();note("Configure a Base URL e a API Key para carregar os modelos.",true);return}
+    modelPopover.hidden=false;modelBtn.setAttribute("aria-expanded","true");modelSearch.value="";
+    const anchor=modelBtn.getBoundingClientRect(), popWidth=Math.min(410,window.innerWidth-24);
+    modelPopover.style.width=popWidth+"px";
+    modelPopover.style.left=Math.max(12,Math.min(anchor.left,window.innerWidth-popWidth-12))+"px";
+    modelPopover.style.top=Math.max(10,Math.min(anchor.bottom+8,window.innerHeight-Math.min(window.innerHeight*.68,520)-12))+"px";
+    if(!modelsFetched){
+      try{await fetchModels(settings.baseUrl||$("base").value,"");}
+      catch(error){modelOptions.replaceChildren();const p=document.createElement("p");p.className="model-empty";p.textContent=error.message;modelOptions.append(p);return}
+    }
+    renderModelOptions("");
+  });
+  modelSearch.addEventListener("input",()=>renderModelOptions(modelSearch.value));
+  document.addEventListener("pointerdown",event=>{if(!modelPopover.hidden&&!modelPopover.contains(event.target)&&event.target!==modelBtn&&!modelBtn.contains(event.target))closeModelPicker()});
+  $("settings-close").addEventListener("click",closeSettings);scrim.addEventListener("click",closeSettings);
+  window.addEventListener("resize",()=>{if(!modelPopover.hidden){const a=modelBtn.getBoundingClientRect(),w=Math.min(410,window.innerWidth-24);modelPopover.style.width=w+"px";modelPopover.style.left=Math.max(12,Math.min(a.left,window.innerWidth-w-12))+"px";modelPopover.style.top=Math.max(10,a.bottom+8)+"px"}});
+  document.addEventListener("keydown",event=>{if(event.key==="Escape"&&!modelPopover.hidden){closeModelPicker();modelBtn.focus();return}if(event.key==="Escape"&&drawer.classList.contains("is-open"))closeSettings()});
+
+  const mascotLines=[
+    "Oi! Eu sou Nubi, o pequeno companheiro pixelado do Uni.",
+    "Dica: use @ para encontrar os plugins que você autorizou.",
+    "Você pode trocar o modelo no seletor lá em cima.",
+    "Estou aqui. Quando você enviar uma mensagem, acompanho o trabalho."
+  ];
+  let mascotLine=0;
+  mascot.addEventListener("click",()=>{
+    mascotBubbleOpen=!mascotBubbleOpen;
+    mascotBubble.hidden=!mascotBubbleOpen;
+    mascot.setAttribute("aria-expanded",String(mascotBubbleOpen));
+    if(mascotBubbleOpen){const contextual=activityMode==="busy"?"Estou trabalhando nisso. O spinner mostra que a solicitação está em andamento.":activityMode==="error"?"Algo não saiu como esperado. Confira a mensagem de erro e tente novamente.":null;mascotBubble.textContent=contextual||mascotLines[mascotLine++%mascotLines.length];}
+  });
+  document.addEventListener("pointerdown",event=>{
+    if(mascotBubbleOpen&&!mascot.contains(event.target)&&!mascotBubble.contains(event.target)){
+      mascotBubbleOpen=false;mascotBubble.hidden=true;mascot.setAttribute("aria-expanded","false");
+    }
+  });
+  document.addEventListener("keydown",event=>{
+    if(event.key==="Escape"&&mascotBubbleOpen){mascotBubbleOpen=false;mascotBubble.hidden=true;mascot.setAttribute("aria-expanded","false");mascot.focus()}
+  });
+
+  setActivity("ready","Conectando ao Uni…");
+  fit();sync();loadSettings();
+})();
+</script></body></html>
