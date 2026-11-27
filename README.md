@@ -4,7 +4,7 @@ Plugin oficial de conversa do Uni. Uma experiência de chat compacta e acolhedor
 
 ## Instalação
 
-No Uni, escolha **UniAgent** entre os plugins essenciais. Também é possível instalar diretamente pelo repositório: `https://github.com/Projeto-Uni-Devs/uni-agent`.
+No Uni, escolha **UniAgent** entre os plugins essenciais. Também é possível instalar diretamente pelo repositório: `https://github.com/Projeto-Uni-Devs/agent`.
 
 ## Recursos
 
